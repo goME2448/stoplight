@@ -1,0 +1,36 @@
+# Stoplight
+
+A menu bar light for every Claude Code session running in Terminal, so you can work
+in another window and see at a glance which session wants you back.
+
+- **Green**: your turn (finished, just opened, or you pressed Esc)
+- **Yellow**: stuck on you mid-run (a question, a plan to review, a permission prompt)
+- **Dim gray**: working, leave it alone
+
+Click the lights for the list; click a session to jump to its Terminal tab.
+Unattended `claude -p` runs (from a script or a schedule) never show up.
+
+## How it works
+
+`hook/stoplight-hook.sh` is wired into `~/.claude/settings.json` as a hook on
+SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion, ExitPlanMode),
+PermissionRequest, PostToolUse(Failure), Notification, Stop and SessionEnd. It writes
+one JSON file per session to `~/.claude/stoplight/sessions/`. The app polls that
+folder once a second, drops sessions whose process has died, and reads the end of
+each busy session's transcript to catch Esc, which fires no hook.
+
+## Build
+
+    scripts/build.sh
+
+Builds, signs with the Apple Development identity (so the "control Terminal"
+permission survives rebuilds), installs `~/Applications/Stoplight.app` and copies the
+hook to `~/.claude/stoplight/`. Then `open ~/Applications/Stoplight.app`.
+
+`Stoplight --snapshot out.png` renders the lights on light and dark menu bars.
+
+## Uninstall
+
+Delete the `hooks` block from `~/.claude/settings.json` (the pre-install copy is
+`~/.claude/settings.json.pre-stoplight`), quit the app, then remove
+`~/Applications/Stoplight.app` and `~/.claude/stoplight/`.
