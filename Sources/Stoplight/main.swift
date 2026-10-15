@@ -43,6 +43,36 @@ func wasInterrupted(_ s: Session) -> Bool {
     return false
 }
 
+// The session's name, as Claude Code shows it: it re-appends an {"type":"ai-title"} line
+// to the transcript every few turns, and /rename writes a custom title, which wins.
+// Cached per transcript modification time, since it is read on every menu open.
+var titleCache: [String: (modified: Double, title: String?)] = [:]
+
+func sessionTitle(_ s: Session) -> String? {
+    guard let path = s.transcript,
+          let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+          let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970,
+          let size = (attrs[.size] as? NSNumber)?.uint64Value else { return nil }
+    if let hit = titleCache[path], hit.modified == modified { return hit.title }
+    func scan(from offset: UInt64) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: offset)
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return nil }
+        var ai: String?, custom: String?
+        for line in text.split(separator: "\n") where line.contains("-title\"") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            if let t = obj["customTitle"] as? String { custom = t }
+            if let t = obj["aiTitle"] as? String { ai = t }
+        }
+        return custom ?? ai
+    }
+    // The tail almost always holds a recent title line; fall back to the whole file once.
+    let title = (size > 262_144 ? scan(from: size - 262_144) : nil) ?? scan(from: 0)
+    titleCache[path] = (modified, title)
+    return title
+}
+
 // The whole palette. Read from the user's side: green = your turn, yellow = stuck on you, gray = busy.
 enum Light {
     case yourTurn, needsYou, working
@@ -120,6 +150,32 @@ func lightsImage(_ lights: [Light]) -> NSImage {
     }
 }
 
+func rowTitle(_ s: Session) -> NSAttributedString {
+    let folder = (s.cwd as NSString).lastPathComponent
+    let status: String
+    switch s.state {
+    case "working": status = "working"
+    case "needs": status = s.detail ?? "needs you"
+    case "ready": status = "ready"
+    case "stopped": status = "stopped"
+    default: status = "done \(ago(s.updated))"
+    }
+    let name = sessionTitle(s)
+    let out = NSMutableAttributedString(
+        string: "\(name ?? folder)  ·  \(status)",
+        attributes: [.font: NSFont.menuFont(ofSize: 0)])
+    // The folder drops to the second line once the session has a name.
+    let snippet = s.prompt.map { $0.count > 60 ? String($0.prefix(60)) + "…" : $0 } ?? ""
+    let second = [name == nil ? "" : folder, snippet].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    if !second.isEmpty {
+        out.append(NSAttributedString(
+            string: "\n\(second)",
+            attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                         .foregroundColor: NSColor.secondaryLabelColor]))
+    }
+    return out
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var lastSignature = ""
@@ -157,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             row.target = self
             row.representedObject = s.tty
             row.image = dot(Light(s.state).color, diameter: 10)
-            row.attributedTitle = title(for: s)
+            row.attributedTitle = rowTitle(s)
             menu.addItem(row)
         }
         menu.addItem(.separator())
@@ -166,29 +222,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(NSMenuItem(title: "Quit Stoplight", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-    }
-
-    func title(for s: Session) -> NSAttributedString {
-        let folder = (s.cwd as NSString).lastPathComponent
-        let status: String
-        switch s.state {
-        case "working": status = "working"
-        case "needs": status = s.detail ?? "needs you"
-        case "ready": status = "ready"
-        case "stopped": status = "stopped"
-        default: status = "done \(ago(s.updated))"
-        }
-        let out = NSMutableAttributedString(
-            string: "\(folder)  ·  \(status)",
-            attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        if let p = s.prompt, !p.isEmpty {
-            let snippet = p.count > 60 ? String(p.prefix(60)) + "…" : p
-            out.append(NSAttributedString(
-                string: "\n\(snippet)",
-                attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                             .foregroundColor: NSColor.secondaryLabelColor]))
-        }
-        return out
     }
 
     @objc func focusSession(_ sender: NSMenuItem) {
@@ -228,8 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-// `Stoplight --snapshot out.png` draws the lights on light and dark menu bars at 2x,
-// for checking the drawing without screen-recording permission.
+// `Stoplight --snapshot out.png` draws the lights on light and dark menu bars at 2x and
+// prints the live menu rows, for checking both without screen-recording permission.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
     let lights: [Light] = [.yourTurn, .needsYou, .working, .working]
     let rowHeight: CGFloat = 24, width: CGFloat = 120, scale: CGFloat = 2
@@ -250,6 +283,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
         }
     }
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    for s in loadSessions() { print(rowTitle(s).string.replacingOccurrences(of: "\n", with: "\n    "), "\n") }
     exit(0)
 }
 
