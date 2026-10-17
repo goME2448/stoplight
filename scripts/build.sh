@@ -43,6 +43,6 @@ echo "installed ~/Applications/Stoplight.app"
 # job, say) can be refused Documents access by macOS privacy rules.
 mkdir -p ~/.claude/stoplight
 cp hook/stoplight-hook.sh ~/.claude/stoplight/stoplight-hook.sh
-cp hook/stoplight-usage.sh ~/.claude/stoplight/stoplight-usage.sh
-chmod +x ~/.claude/stoplight/stoplight-hook.sh ~/.claude/stoplight/stoplight-usage.sh
-echo "installed ~/.claude/stoplight/stoplight-hook.sh and stoplight-usage.sh"
+cp hook/stoplight-statusline.sh ~/.claude/stoplight/stoplight-statusline.sh
+chmod +x ~/.claude/stoplight/stoplight-hook.sh ~/.claude/stoplight/stoplight-statusline.sh
+echo "installed ~/.claude/stoplight/stoplight-hook.sh and stoplight-statusline.sh"

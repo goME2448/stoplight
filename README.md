@@ -24,11 +24,14 @@ one JSON file per session to `~/.claude/stoplight/sessions/`. The app polls that
 folder once a second, drops sessions whose process has died, and reads the end of
 each busy session's transcript to catch Esc, which fires no hook.
 
-`hook/stoplight-usage.sh` is Claude Code's `statusLine` command. Its input is the only
-place Claude Code hands out the 5-hour and 7-day usage, so it saves that block to
-`~/.claude/stoplight/usage.json` and prints nothing (the terminal's status line stays
-empty). The numbers refresh only while some session is open; a window whose reset time
-has passed reads 0%.
+`hook/stoplight-statusline.sh` is Claude Code's `statusLine` command. Its input is the
+only place Claude Code hands out the 5-hour and 7-day usage, so it saves that block to
+`~/.claude/stoplight/usage.json`, then prints the terminal's status line:
+`Opus 5.5 · high   thornlabs · main*   ctx 9%   $0.65` (`*` = uncommitted changes, ctx
+orange from 50% and red from 80%, cost at API prices, which the Max plan does not bill).
+Any other status line would have to keep writing usage.json, or the menu bar numbers
+freeze. They refresh only while some session is open; a window whose reset time has
+passed reads 0%.
 
 ## Build
 
