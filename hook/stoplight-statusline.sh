@@ -31,13 +31,16 @@ head="$model"
 [[ -n "$effort" ]] && head+="${sep}${effort}"
 [[ -n "$head" ]] && parts+=("$head")
 
-# Folder names reach the terminal raw, and one can carry escape sequences.
-clean() { LC_ALL=C tr -d '\000-\037\177'; }
+# Folder and branch names reach the terminal raw, so drop every control character:
+# the 7-bit ones (ESC) and the 8-bit C1 range, whose U+009B some terminals read as ESC[.
+clean() { perl -CS -pe 's/[\x00-\x1f\x7f-\x9f]//g' 2>/dev/null; }
 
 if [[ -n "$cwd" ]]; then
   place="$(basename "$cwd" | clean)"
   # --no-optional-locks: a status refresh must never hold the index lock a commit needs.
   # core.fsmonitor off: a repo's own config could name a program for status to run.
+  # Its clean filters still run; that needs a hostile .git/config, and Claude Code's own
+  # git status at session start is exposed to it the same way.
   g() { git -C "$cwd" --no-optional-locks -c core.fsmonitor= "$@" 2>/dev/null; }
   if branch=$(g branch --show-current | clean) && [[ -n "$branch" ]]; then
     [[ -n "$(g status --porcelain | head -1)" ]] && branch+="*"
