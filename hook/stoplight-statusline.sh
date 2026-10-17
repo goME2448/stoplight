@@ -31,11 +31,16 @@ head="$model"
 [[ -n "$effort" ]] && head+="${sep}${effort}"
 [[ -n "$head" ]] && parts+=("$head")
 
+# Folder names reach the terminal raw, and one can carry escape sequences.
+clean() { LC_ALL=C tr -d '\000-\037\177'; }
+
 if [[ -n "$cwd" ]]; then
-  place="$(basename "$cwd")"
+  place="$(basename "$cwd" | clean)"
   # --no-optional-locks: a status refresh must never hold the index lock a commit needs.
-  if branch=$(git -C "$cwd" --no-optional-locks branch --show-current 2>/dev/null) && [[ -n "$branch" ]]; then
-    [[ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null | head -1)" ]] && branch+="*"
+  # core.fsmonitor off: a repo's own config could name a program for status to run.
+  g() { git -C "$cwd" --no-optional-locks -c core.fsmonitor= "$@" 2>/dev/null; }
+  if branch=$(g branch --show-current | clean) && [[ -n "$branch" ]]; then
+    [[ -n "$(g status --porcelain | head -1)" ]] && branch+="*"
     place+="${sep}${branch}"
   fi
   parts+=("$place")
