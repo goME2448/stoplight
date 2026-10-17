@@ -43,34 +43,59 @@ func wasInterrupted(_ s: Session) -> Bool {
     return false
 }
 
-// The session's name, as Claude Code shows it: it re-appends an {"type":"ai-title"} line
-// to the transcript every few turns, and /rename writes a custom title, which wins.
-// Cached per transcript modification time, since it is read on every menu open.
-var titleCache: [String: (modified: Double, title: String?)] = [:]
+// The session's name and /color, as Claude Code shows them: it re-appends an
+// {"type":"ai-title"} line to the transcript every few turns, /rename writes a custom
+// title (which wins), and /color writes {"type":"agent-color","agentColor":"blue"}.
+// Cached per transcript modification time, since it is read on every refresh.
+struct Meta { var title: String?; var color: String? }
+var metaCache: [String: (modified: Double, meta: Meta)] = [:]
 
-func sessionTitle(_ s: Session) -> String? {
+func sessionMeta(_ s: Session) -> Meta {
     guard let path = s.transcript,
           let attrs = try? FileManager.default.attributesOfItem(atPath: path),
           let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970,
-          let size = (attrs[.size] as? NSNumber)?.uint64Value else { return nil }
-    if let hit = titleCache[path], hit.modified == modified { return hit.title }
-    func scan(from offset: UInt64) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+          let size = (attrs[.size] as? NSNumber)?.uint64Value else { return Meta() }
+    if let hit = metaCache[path], hit.modified == modified { return hit.meta }
+    func scan(from offset: UInt64) -> Meta {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return Meta() }
         defer { try? handle.close() }
         try? handle.seek(toOffset: offset)
-        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return nil }
-        var ai: String?, custom: String?
-        for line in text.split(separator: "\n") where line.contains("-title\"") {
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return Meta() }
+        var ai: String?, custom: String?, color: String?
+        for line in text.split(separator: "\n") where line.contains("-title\"") || line.contains("\"agent-color\"") {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
             if let t = obj["customTitle"] as? String { custom = t }
             if let t = obj["aiTitle"] as? String { ai = t }
+            if let c = obj["agentColor"] as? String { color = c }
         }
-        return custom ?? ai
+        return Meta(title: custom ?? ai, color: color)
     }
-    // The tail almost always holds a recent title line; fall back to the whole file once.
-    let title = (size > 262_144 ? scan(from: size - 262_144) : nil) ?? scan(from: 0)
-    titleCache[path] = (modified, title)
-    return title
+    // The tail almost always holds recent metadata lines; fall back to the whole file.
+    var meta = size > 262_144 ? scan(from: size - 262_144) : scan(from: 0)
+    if size > 262_144 && (meta.title == nil || meta.color == nil) {
+        let full = scan(from: 0)
+        meta = Meta(title: meta.title ?? full.title, color: meta.color ?? full.color)
+    }
+    metaCache[path] = (modified, meta)
+    return meta
+}
+
+func sessionTitle(_ s: Session) -> String? { sessionMeta(s).title }
+
+// /color's names mapped to the menu bar's palette; "default" and anything unknown
+// fall back to green.
+func sessionColor(_ name: String?) -> NSColor? {
+    switch name {
+    case "red": return .systemRed
+    case "blue": return .systemBlue
+    case "green": return .systemGreen
+    case "yellow": return .systemYellow
+    case "purple": return .systemPurple
+    case "orange": return .systemOrange
+    case "pink": return .systemPink
+    case "cyan": return .systemTeal
+    default: return nil
+    }
 }
 
 // The whole palette. Read from the user's side: green = your turn, yellow = stuck on you, gray = busy.
@@ -92,6 +117,68 @@ enum Light {
         case .working: return .tertiaryLabelColor
         }
     }
+}
+
+// The plan's rolling limits, saved by hook/stoplight-usage.sh from Claude Code's status line.
+let usageFile = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent(".claude/stoplight/usage.json")
+
+struct Limit: Decodable {
+    let used_percentage: Double
+    let resets_at: Double
+}
+
+struct Usage: Decodable {
+    let five_hour: Limit?
+    let seven_day: Limit?
+}
+
+// The file only refreshes while a session is open, so a window that has already rolled
+// over reads as 0 rather than showing yesterday's number as if it were live.
+func percent(_ l: Limit?) -> Int? {
+    guard let l else { return nil }
+    return Date().timeIntervalSince1970 >= l.resets_at ? 0 : Int(l.used_percentage.rounded())
+}
+
+func loadUsage() -> Usage? {
+    guard let data = try? Data(contentsOf: usageFile) else { return nil }
+    return try? JSONDecoder().decode(Usage.self, from: data)
+}
+
+// Full-strength text so it reads on any wallpaper; color only once a limit is worth a glance.
+func usageColor(_ pct: Int) -> NSColor {
+    if pct >= 80 { return .systemRed }
+    if pct >= 50 { return .systemOrange }
+    return .labelColor
+}
+
+func usageText(_ u: Usage?) -> NSAttributedString? {
+    guard let u else { return nil }
+    let out = NSMutableAttributedString()
+    let label = NSFont.systemFont(ofSize: 12, weight: .regular)
+    let figure = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    for (name, pct) in [("5h", percent(u.five_hour)), ("7d", percent(u.seven_day))] {
+        guard let pct else { continue }
+        if out.length > 0 { out.append(NSAttributedString(string: "   ", attributes: [.font: label])) }
+        out.append(NSAttributedString(string: "\(name) ", attributes: [.font: label, .foregroundColor: NSColor.secondaryLabelColor]))
+        out.append(NSAttributedString(string: "\(pct)%", attributes: [.font: figure, .foregroundColor: usageColor(pct)]))
+    }
+    return out.length > 0 ? out : nil
+}
+
+func resetsIn(_ t: Double) -> String {
+    let f = DateFormatter()
+    let date = Date(timeIntervalSince1970: t)
+    f.dateFormat = Calendar.current.isDateInToday(date) ? "h:mm a" : "EEE h:mm a"
+    return f.string(from: date)
+}
+
+// A session waiting on its next prompt shows its /color in place of green; yellow and
+// gray still mean "needs you" and "working" whatever the session's color.
+func lightColor(_ s: Session) -> NSColor {
+    let light = Light(s.state)
+    if light == .yourTurn, let c = sessionColor(sessionMeta(s).color) { return c }
+    return light.color
 }
 
 func loadSessions() -> [Session] {
@@ -128,24 +215,25 @@ func ago(_ t: Double) -> String {
     return "\(s / 3600)h ago"
 }
 
-func lightsImage(_ lights: [Light]) -> NSImage {
-    let d: CGFloat = 8, gap: CGFloat = 5, height: CGFloat = 18
-    if lights.isEmpty {
-        // A hollow ring keeps the item visible, so "nothing running" never looks like "app quit".
-        return NSImage(size: NSSize(width: d, height: height), flipped: false) { _ in
+func lightsImage(_ lights: [NSColor], usage: NSAttributedString? = nil) -> NSImage {
+    let d: CGFloat = 8, gap: CGFloat = 5, height: CGFloat = 18, textGap: CGFloat = 8
+    let lightsWidth = lights.isEmpty ? d : CGFloat(lights.count) * d + CGFloat(lights.count - 1) * gap
+    let textSize = usage?.size() ?? .zero
+    let width = lightsWidth + (usage == nil ? 0 : textGap + ceil(textSize.width))
+    // Drawn lazily, so the semantic colors resolve against the current menu bar appearance.
+    return NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+        if lights.isEmpty {
+            // A hollow ring keeps the item visible, so "nothing running" never looks like "app quit".
             NSColor.secondaryLabelColor.setStroke()
             let ring = NSBezierPath(ovalIn: NSRect(x: 0.75, y: (height - d) / 2 + 0.75, width: d - 1.5, height: d - 1.5))
             ring.lineWidth = 1.5
             ring.stroke()
-            return true
         }
-    }
-    let width = CGFloat(lights.count) * d + CGFloat(lights.count - 1) * gap
-    return NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
-        for (i, light) in lights.enumerated() {
-            light.color.setFill()
+        for (i, color) in lights.enumerated() {
+            color.setFill()
             NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * (d + gap), y: (height - d) / 2, width: d, height: d)).fill()
         }
+        usage?.draw(at: NSPoint(x: lightsWidth + textGap, y: (height - textSize.height) / 2))
         return true
     }
 }
@@ -193,10 +281,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refresh() {
         let sessions = loadSessions()
-        let signature = sessions.map { "\($0.session_id):\($0.state)" }.joined(separator: ",")
+        let usage = usageText(loadUsage())
+        let colors = sessions.map(lightColor)
+        let signature = zip(sessions, colors).map { "\($0.session_id):\($0.state):\($1)" }.joined(separator: ",") + "|" + (usage?.string ?? "")
         guard signature != lastSignature else { return }
         lastSignature = signature
-        item.button?.image = lightsImage(sessions.map { Light($0.state) })
+        item.button?.image = lightsImage(colors, usage: usage)
         item.button?.toolTip = sessions.isEmpty ? "No Claude Code sessions" : nil
     }
 
@@ -212,9 +302,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let row = NSMenuItem(title: "", action: #selector(focusSession(_:)), keyEquivalent: "")
             row.target = self
             row.representedObject = s.tty
-            row.image = dot(Light(s.state).color, diameter: 10)
+            row.image = dot(lightColor(s), diameter: 10)
             row.attributedTitle = rowTitle(s)
             menu.addItem(row)
+        }
+        if let u = loadUsage() {
+            menu.addItem(.separator())
+            for (label, limit) in [("5-hour limit", u.five_hour), ("7-day limit", u.seven_day)] {
+                guard let limit, let pct = percent(limit) else { continue }
+                let reset = pct == 0 && Date().timeIntervalSince1970 >= limit.resets_at
+                    ? "reset" : "resets \(resetsIn(limit.resets_at))"
+                let row = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                row.attributedTitle = NSAttributedString(
+                    string: "\(label)  ·  \(pct)% used  ·  \(reset)",
+                    attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: usageColor(pct)])
+                row.isEnabled = false
+                menu.addItem(row)
+            }
         }
         menu.addItem(.separator())
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -264,8 +368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 // `Stoplight --snapshot out.png` draws the lights on light and dark menu bars at 2x and
 // prints the live menu rows, for checking both without screen-recording permission.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
-    let lights: [Light] = [.yourTurn, .needsYou, .working, .working]
-    let rowHeight: CGFloat = 24, width: CGFloat = 120, scale: CGFloat = 2
+    let lights: [NSColor] = [Light.yourTurn.color, .systemBlue, Light.needsYou.color, Light.working.color]
+    let rowHeight: CGFloat = 24, width: CGFloat = 220, scale: CGFloat = 2
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(rowHeight * 4 * scale),
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -274,16 +378,20 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
     for (i, (name, bg)) in [(NSAppearance.Name.aqua, NSColor(white: 0.93, alpha: 1)),
                             (.darkAqua, NSColor(white: 0.16, alpha: 1))].enumerated() {
         NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+            // Row one: calm usage; row two: no sessions, one limit orange and one red.
+            let samples = [Usage(five_hour: Limit(used_percentage: 19, resets_at: 4e9), seven_day: Limit(used_percentage: 7, resets_at: 4e9)),
+                           Usage(five_hour: Limit(used_percentage: 91, resets_at: 4e9), seven_day: Limit(used_percentage: 62, resets_at: 4e9))]
             for (j, set) in [lights, []].enumerated() {
                 let y = CGFloat(3 - (i * 2 + j)) * rowHeight
                 bg.setFill()
                 NSRect(x: 0, y: y, width: width, height: rowHeight).fill()
-                lightsImage(set).draw(at: NSPoint(x: 10, y: y + 3), from: .zero, operation: .sourceOver, fraction: 1)
+                lightsImage(set, usage: usageText(samples[j])).draw(at: NSPoint(x: 10, y: y + 3), from: .zero, operation: .sourceOver, fraction: 1)
             }
         }
     }
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
-    for s in loadSessions() { print(rowTitle(s).string.replacingOccurrences(of: "\n", with: "\n    "), "\n") }
+    if let u = loadUsage() { print("usage:", usageText(u)?.string ?? "none", "\n") }
+    for s in loadSessions() { print("[\(sessionMeta(s).color ?? "no color")]", rowTitle(s).string.replacingOccurrences(of: "\n", with: "\n    "), "\n") }
     exit(0)
 }
 

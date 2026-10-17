@@ -7,6 +7,11 @@ in another window and see at a glance which session wants you back.
 - **Yellow**: stuck on you mid-run (a question, a plan to review, a permission prompt)
 - **Dim gray**: working, leave it alone
 
+A session given a color with `/color` shows that color instead of green.
+
+Beside the lights sit the plan's usage limits, `5h 19%   7d 7%`: orange from 50%,
+red from 80%. The menu lists when each one resets.
+
 Click the lights for the list (each session by its Claude Code name, or a `/rename` name if you gave it one); click a session to jump to its Terminal tab.
 Unattended `claude -p` runs (from a script or a schedule) never show up.
 
@@ -18,6 +23,12 @@ PermissionRequest, PostToolUse(Failure), Notification, Stop and SessionEnd. It w
 one JSON file per session to `~/.claude/stoplight/sessions/`. The app polls that
 folder once a second, drops sessions whose process has died, and reads the end of
 each busy session's transcript to catch Esc, which fires no hook.
+
+`hook/stoplight-usage.sh` is Claude Code's `statusLine` command. Its input is the only
+place Claude Code hands out the 5-hour and 7-day usage, so it saves that block to
+`~/.claude/stoplight/usage.json` and prints nothing (the terminal's status line stays
+empty). The numbers refresh only while some session is open; a window whose reset time
+has passed reads 0%.
 
 ## Build
 
@@ -31,6 +42,6 @@ hook to `~/.claude/stoplight/`. Then `open ~/Applications/Stoplight.app`.
 
 ## Uninstall
 
-Delete the `hooks` block from `~/.claude/settings.json` (the pre-install copy is
+Delete the `hooks` and `statusLine` blocks from `~/.claude/settings.json` (the pre-install copy is
 `~/.claude/settings.json.pre-stoplight`), quit the app, then remove
 `~/Applications/Stoplight.app` and `~/.claude/stoplight/`.
