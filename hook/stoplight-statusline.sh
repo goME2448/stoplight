@@ -33,7 +33,9 @@ head="$model"
 
 # Folder and branch names reach the terminal raw, so drop every control character:
 # the 7-bit ones (ESC) and the 8-bit C1 range, whose U+009B some terminals read as ESC[.
-clean() { perl -CS -pe 's/[\x00-\x1f\x7f-\x9f]//g' 2>/dev/null; }
+# Decoded strictly first: perl's lax -CS layer passed malformed bytes, and an ESC behind
+# a broken lead byte, straight through (invalid bytes become U+FFFD instead).
+clean() { perl -MEncode -pe '$_ = encode("UTF-8", decode("UTF-8", $_) =~ s/[\x00-\x1f\x7f-\x9f]//gr)' 2>/dev/null; }
 
 if [[ -n "$cwd" ]]; then
   place="$(basename "$cwd" | clean)"
