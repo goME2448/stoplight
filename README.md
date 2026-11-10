@@ -15,6 +15,11 @@ red from 80%. The menu lists when each one resets.
 Click the lights for the list (each session by its Claude Code name, or a `/rename` name if you gave it one); click a session to jump to its Terminal tab.
 Unattended `claude -p` runs (from a script or a schedule) never show up.
 
+**Arrange Terminal Windows** in the menu tiles every Terminal window showing on the
+current Space (minimized ones and other Spaces are left alone) into Columns, Rows, a
+Grid, or Main + Stack (the frontmost window takes the left half). Each screen's windows
+tile on their own screen. `Stoplight --arrange grid` prints the script without running it.
+
 ## How it works
 
 `hook/stoplight-hook.sh` is wired into `~/.claude/settings.json` as a hook on

@@ -264,6 +264,117 @@ func rowTitle(_ s: Session) -> NSAttributedString {
     return out
 }
 
+// Tiling patterns for Terminal's windows. Each returns one cell per window in the unit
+// square (top-left origin), scaled onto a screen later.
+enum Layout: Int, CaseIterable {
+    case columns, rows, grid, main
+
+    var title: String {
+        switch self {
+        case .columns: return "Columns"
+        case .rows: return "Rows"
+        case .grid: return "Grid"
+        case .main: return "Main + Stack"
+        }
+    }
+
+    func cells(_ n: Int) -> [CGRect] {
+        guard n > 0 else { return [] }
+        let f = CGFloat(n)
+        switch self {
+        case .columns:
+            return (0..<n).map { CGRect(x: CGFloat($0) / f, y: 0, width: 1 / f, height: 1) }
+        case .rows:
+            return (0..<n).map { CGRect(x: 0, y: CGFloat($0) / f, width: 1, height: 1 / f) }
+        case .grid:
+            let cols = Int(ceil(sqrt(Double(n)))), rows = Int(ceil(Double(n) / Double(cols)))
+            return (0..<n).map { i in
+                let r = i / cols
+                // A short last row stretches to fill the width rather than leaving a hole.
+                let inRow = CGFloat(min(cols, n - r * cols))
+                return CGRect(x: CGFloat(i % cols) / inRow, y: CGFloat(r) / CGFloat(rows), width: 1 / inRow, height: 1 / CGFloat(rows))
+            }
+        case .main:
+            guard n > 1 else { return [CGRect(x: 0, y: 0, width: 1, height: 1)] }
+            let rest = CGFloat(n - 1)
+            return [CGRect(x: 0, y: 0, width: 0.5, height: 1)]
+                + (0..<n - 1).map { CGRect(x: 0.5, y: CGFloat($0) / rest, width: 0.5, height: 1 / rest) }
+        }
+    }
+
+    // The pattern itself as the menu icon, the way Windows shows its snap layouts.
+    var icon: NSImage {
+        let size = NSSize(width: 22, height: 14)
+        let sample = cells(self == .grid ? 4 : 3)
+        let image = NSImage(size: size, flipped: true) { _ in
+            NSColor.black.setFill()
+            for c in sample {
+                let r = NSRect(x: c.minX * size.width, y: c.minY * size.height, width: c.width * size.width, height: c.height * size.height)
+                NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: 1.5, yRadius: 1.5).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+// Terminal's windows on the current Space, front to back, in the top-left-origin global
+// coordinates AppleScript's `bounds` also uses. The window server is asked rather than
+// Terminal because Terminal's own list includes minimized windows and other Spaces, and
+// the window number here is the same `id` Terminal's dictionary addresses a window by.
+func terminalWindows() -> [(id: Int, frame: CGRect)] {
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Terminal").first?.processIdentifier,
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    return list.compactMap { w in
+        guard (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid,
+              w[kCGWindowLayer as String] as? Int == 0,
+              let id = w[kCGWindowNumber as String] as? Int,
+              let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        return (id, frame)
+    }
+}
+
+// The AppleScript that tiles every visible Terminal window, each screen's windows on
+// their own screen. Windows keep their rough spatial order so switching patterns does
+// not shuffle them; Main + Stack gives the big cell to the frontmost.
+func arrangeScript(_ layout: Layout) -> String? {
+    guard let primary = NSScreen.screens.first else { return nil }
+    let screens = NSScreen.screens.map { s -> CGRect in
+        let v = s.visibleFrame
+        return CGRect(x: v.minX, y: primary.frame.height - v.maxY, width: v.width, height: v.height)
+    }
+    var groups = [[(id: Int, frame: CGRect)]](repeating: [], count: screens.count)
+    for w in terminalWindows() {
+        let center = CGPoint(x: w.frame.midX, y: w.frame.midY)
+        groups[screens.firstIndex { $0.contains(center) } ?? 0].append(w)
+    }
+    var lines: [String] = []
+    for (screen, var wins) in zip(screens, groups) where !wins.isEmpty {
+        let byColumn: ((id: Int, frame: CGRect), (id: Int, frame: CGRect)) -> Bool = {
+            ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY)
+        }
+        let byRow: ((id: Int, frame: CGRect), (id: Int, frame: CGRect)) -> Bool = {
+            ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX)
+        }
+        switch layout {
+        case .columns: wins.sort(by: byColumn)
+        case .rows, .grid: wins.sort(by: byRow)
+        case .main: wins = [wins[0]] + wins.dropFirst().sorted(by: byRow)
+        }
+        for (w, c) in zip(wins, layout.cells(wins.count)) {
+            let l = Int(screen.minX + c.minX * screen.width), t = Int(screen.minY + c.minY * screen.height)
+            let r = Int(screen.minX + c.maxX * screen.width), b = Int(screen.minY + c.maxY * screen.height)
+            // `try` because the window server also lists the odd Terminal window that
+            // its dictionary does not (a sheet, a window closed since we looked).
+            lines.append("try\nset bounds of window id \(w.id) to {\(l), \(t), \(r), \(b)}\nend try")
+        }
+    }
+    guard !lines.isEmpty else { return nil }
+    return "tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell"
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var lastSignature = ""
@@ -321,6 +432,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        let arrange = NSMenuItem(title: "Arrange Terminal Windows", action: nil, keyEquivalent: "")
+        arrange.submenu = NSMenu()
+        for layout in Layout.allCases {
+            let row = NSMenuItem(title: layout.title, action: #selector(arrangeWindows(_:)), keyEquivalent: "")
+            row.target = self
+            row.tag = layout.rawValue
+            row.image = layout.icon
+            arrange.submenu?.addItem(row)
+        }
+        menu.addItem(arrange)
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -350,6 +471,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if let error { NSLog("Stoplight: focus failed: \(error)") }
+    }
+
+    @objc func arrangeWindows(_ sender: NSMenuItem) {
+        guard let layout = Layout(rawValue: sender.tag), let source = arrangeScript(layout) else { return }
+        var error: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error { NSLog("Stoplight: arrange failed: \(error)") }
     }
 
     @objc func toggleLogin() {
@@ -392,6 +520,13 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
     if let u = loadUsage() { print("usage:", usageText(u)?.string ?? "none", "\n") }
     for s in loadSessions() { print("[\(sessionMeta(s).color ?? "no color")]", rowTitle(s).string.replacingOccurrences(of: "\n", with: "\n    "), "\n") }
+    exit(0)
+}
+
+// `Stoplight --arrange grid` prints the script a pattern would run, without running it.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--arrange" {
+    let layout = Layout.allCases.first { "\($0)" == CommandLine.arguments[2] }
+    print(layout.flatMap(arrangeScript) ?? "nothing to arrange")
     exit(0)
 }
 
