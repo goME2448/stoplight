@@ -20,6 +20,12 @@ current Space (minimized ones and other Spaces are left alone) into Columns, Row
 Grid, or Main + Stack (the frontmost window takes the left half). Each screen's windows
 tile on their own screen. `Stoplight --arrange grid` prints the script without running it.
 
+The pattern you pick is remembered (checked in the menu), and with **Keep Arranged** on
+(the default) the remaining windows refit to it whenever a Terminal window is minimized,
+restored, closed or opened. Switching Spaces never tiles the windows found there. A
+refit of Main + Stack keeps the main window where it is. Windows you drag by hand stay
+put until the next such change.
+
 With a Terminal window in front, **Control-Option-arrow** swaps it with the window next
 to it in that direction, so you choose which window sits in which spot. The two trade
 frames, so the pattern stays intact and the next Arrange keeps the order. The shortcut

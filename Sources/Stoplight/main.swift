@@ -337,10 +337,41 @@ func terminalWindows() -> [(id: Int, frame: CGRect)] {
     }
 }
 
+// Terminal's window numbers: the ones showing on the current Space, and every one it
+// has (minimized and other Spaces included). The watcher needs both, because a window
+// that stopped showing may have been closed, minimized, or merely left on another Space.
+func terminalWindowIDs() -> (showing: Set<Int>, all: Set<Int>) {
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Terminal").first?.processIdentifier,
+          let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return ([], []) }
+    var showing = Set<Int>(), all = Set<Int>()
+    for w in list {
+        guard (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid,
+              w[kCGWindowLayer as String] as? Int == 0,
+              let id = w[kCGWindowNumber as String] as? Int else { continue }
+        all.insert(id)
+        if w[kCGWindowIsOnscreen as String] as? Bool == true { showing.insert(id) }
+    }
+    return (showing, all)
+}
+
+// The windows Terminal itself says are minimized. Only Terminal can tell a minimized
+// window from one on another Space; the window server reports both as not showing.
+func minimizedTerminalWindows() -> Set<Int> {
+    // `tell application` would launch a Terminal that is not running.
+    guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Terminal").isEmpty else { return [] }
+    var error: NSDictionary?
+    let source = "tell application \"Terminal\" to get id of every window whose miniaturized is true"
+    guard let list = NSAppleScript(source: source)?.executeAndReturnError(&error), error == nil,
+          list.numberOfItems > 0 else { return [] }
+    return Set((1...list.numberOfItems).compactMap { list.atIndex($0).map { Int($0.int32Value) } })
+}
+
 // The AppleScript that tiles every visible Terminal window, each screen's windows on
 // their own screen. Windows keep their rough spatial order so switching patterns does
-// not shuffle them; Main + Stack gives the big cell to the frontmost.
-func arrangeScript(_ layout: Layout) -> String? {
+// not shuffle them; Main + Stack gives the big cell to the frontmost. A refit passes
+// `keepMain`, which leaves the main cell with the window already in it (the leftmost):
+// minimizing changes which window is frontmost, and that must not reshuffle the rest.
+func arrangeScript(_ layout: Layout, keepMain: Bool = false) -> String? {
     guard let primary = NSScreen.screens.first else { return nil }
     let screens = NSScreen.screens.map { s -> CGRect in
         let v = s.visibleFrame
@@ -362,7 +393,10 @@ func arrangeScript(_ layout: Layout) -> String? {
         switch layout {
         case .columns: wins.sort(by: byColumn)
         case .rows, .grid: wins.sort(by: byRow)
-        case .main: wins = [wins[0]] + wins.dropFirst().sorted(by: byRow)
+        case .main:
+            let m = keepMain ? wins.indices.min { byColumn(wins[$0], wins[$1]) } ?? 0 : 0
+            let main = wins.remove(at: m)
+            wins = [main] + wins.sorted(by: byRow)
         }
         for (w, c) in zip(wins, layout.cells(wins.count)) {
             let l = Int(screen.minX + c.minX * screen.width), t = Int(screen.minY + c.minY * screen.height)
@@ -437,7 +471,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastSignature = ""
     var swapKeys: [EventHotKeyRef] = []
 
+    // The pattern last chosen from the menu, which a refit reapplies.
+    var layout: Layout? {
+        get { (UserDefaults.standard.object(forKey: "layout") as? Int).flatMap(Layout.init) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: "layout") }
+    }
+    var keepArranged: Bool {
+        get { UserDefaults.standard.object(forKey: "keepArranged") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "keepArranged") }
+    }
+    // What the watcher last acted on, last saw, and knows to be minimized.
+    var showing = Set<Int>(), known = Set<Int>(), lastSeen = Set<Int>(), minimized = Set<Int>()
+
+    // Refits the chosen pattern when a Terminal window is minimized, restored, closed or
+    // opened on the current Space. A Space switch also changes what is showing, and must
+    // not tile the windows found there, so every change is traced to its cause first:
+    // a window that left is closed (gone entirely) or minimized (Terminal says so), one
+    // that arrived is new (never known) or restored (was minimized); anything else moved
+    // between Spaces and is ignored.
+    func watchWindows() {
+        let now = terminalWindowIDs()
+        // Act a tick after the set settles: mid-animation a minimizing window has left
+        // the screen before Terminal reports it minimized.
+        defer { lastSeen = now.showing }
+        guard now.showing == lastSeen, now.showing != showing else { return }
+        let gone = showing.subtracting(now.showing), came = now.showing.subtracting(showing)
+        var refit = false
+        if !gone.isEmpty {
+            let nowMinimized = minimizedTerminalWindows()
+            for id in gone {
+                if !now.all.contains(id) { refit = true }
+                else if nowMinimized.contains(id) { minimized.insert(id); refit = true }
+            }
+        }
+        for id in came where !known.contains(id) || minimized.remove(id) != nil { refit = true }
+        minimized.formIntersection(now.all)
+        showing = now.showing
+        known = now.all
+        guard refit, keepArranged, let layout, let source = arrangeScript(layout, keepMain: true) else { return }
+        var error: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error { NSLog("Stoplight: refit failed: \(error)") }
+    }
+
     func applicationDidFinishLaunching(_ note: Notification) {
+        (showing, known) = terminalWindowIDs()
+        lastSeen = showing
+        minimized = minimizedTerminalWindows()
+        let watcher = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in self?.watchWindows() }
+        RunLoop.main.add(watcher, forMode: .common)
+
         try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
         let menu = NSMenu()
         menu.delegate = self
@@ -541,8 +624,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             row.target = self
             row.tag = layout.rawValue
             row.image = layout.icon
+            row.state = layout == self.layout ? .on : .off
             arrange.submenu?.addItem(row)
         }
+        let keep = NSMenuItem(title: "Keep Arranged", action: #selector(toggleKeepArranged), keyEquivalent: "")
+        keep.target = self
+        keep.state = keepArranged ? .on : .off
+        arrange.submenu?.addItem(keep)
         arrange.submenu?.addItem(.separator())
         for dir in Direction.allCases {
             let row = NSMenuItem(title: dir.title, action: #selector(swapWindow(_:)), keyEquivalent: dir.menuKey)
@@ -584,11 +672,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func arrangeWindows(_ sender: NSMenuItem) {
-        guard let layout = Layout(rawValue: sender.tag), let source = arrangeScript(layout) else { return }
+        guard let layout = Layout(rawValue: sender.tag) else { return }
+        self.layout = layout
+        guard let source = arrangeScript(layout) else { return }
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if let error { NSLog("Stoplight: arrange failed: \(error)") }
     }
+
+    @objc func toggleKeepArranged() { keepArranged.toggle() }
 
     @objc func toggleLogin() {
         do {
@@ -636,7 +728,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
 // `Stoplight --arrange grid` prints the script a pattern would run, without running it.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--arrange" {
     let layout = Layout.allCases.first { "\($0)" == CommandLine.arguments[2] }
-    print(layout.flatMap(arrangeScript) ?? "nothing to arrange")
+    print(layout.flatMap { arrangeScript($0) } ?? "nothing to arrange")
     exit(0)
 }
 
