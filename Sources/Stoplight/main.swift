@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
 
 // One file per live Claude Code session, written by hook/stoplight-hook.sh.
@@ -375,9 +376,66 @@ func arrangeScript(_ layout: Layout) -> String? {
     return "tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell"
 }
 
+// Which neighbor the frontmost Terminal window trades places with.
+enum Direction: Int, CaseIterable {
+    case left, right, up, down
+
+    var title: String { "Swap " + "\(self)".capitalized }
+
+    var keyCode: Int {
+        switch self {
+        case .left: return kVK_LeftArrow
+        case .right: return kVK_RightArrow
+        case .up: return kVK_UpArrow
+        case .down: return kVK_DownArrow
+        }
+    }
+
+    var menuKey: String {
+        let key: Int
+        switch self {
+        case .left: key = NSLeftArrowFunctionKey
+        case .right: key = NSRightArrowFunctionKey
+        case .up: key = NSUpArrowFunctionKey
+        case .down: key = NSDownArrowFunctionKey
+        }
+        return String(UnicodeScalar(key)!)
+    }
+}
+
+// The AppleScript that swaps the frontmost Terminal window with its neighbor in one
+// direction. They trade whole frames, not just positions, so it holds in every pattern
+// (the main cell of Main + Stack included) and for windows nobody tiled. The neighbor is
+// the nearest window lying that way, one sharing the row or column winning over a
+// diagonal one; the next Arrange keeps the result because it sorts by position.
+func swapScript(_ dir: Direction) -> String? {
+    let wins = terminalWindows()
+    guard let me = wins.first else { return nil }
+    let horizontal = dir == .left || dir == .right
+    let sign: CGFloat = dir == .right || dir == .down ? 1 : -1
+    let ranked = wins.dropFirst().compactMap { w -> (rank: (Int, CGFloat, CGFloat), win: (id: Int, frame: CGRect))? in
+        let dx = w.frame.midX - me.frame.midX, dy = w.frame.midY - me.frame.midY
+        let along = (horizontal ? dx : dy) * sign
+        guard along > 1 else { return nil }
+        let overlap = horizontal
+            ? min(w.frame.maxY, me.frame.maxY) - max(w.frame.minY, me.frame.minY)
+            : min(w.frame.maxX, me.frame.maxX) - max(w.frame.minX, me.frame.minX)
+        return ((overlap > 0 ? 0 : 1, along, abs(horizontal ? dy : dx)), w)
+    }
+    guard let other = ranked.min(by: { $0.rank < $1.rank })?.win else { return nil }
+    func bounds(_ r: CGRect) -> String { "{\(Int(r.minX)), \(Int(r.minY)), \(Int(r.maxX)), \(Int(r.maxY))}" }
+    return """
+    tell application "Terminal"
+    set bounds of window id \(me.id) to \(bounds(other.frame))
+    set bounds of window id \(other.id) to \(bounds(me.frame))
+    end tell
+    """
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var lastSignature = ""
+    var swapKeys: [EventHotKeyRef] = []
 
     func applicationDidFinishLaunching(_ note: Notification) {
         try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
@@ -388,6 +446,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // .common so the lights keep updating while the menu is held open.
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
+
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &id)
+            if let dir = Direction(rawValue: Int(id.id)) {
+                DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.swap(dir) }
+            }
+            return noErr
+        }, 1, &spec, nil, nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.syncSwapKeys() }
+        syncSwapKeys()
+    }
+
+    // Control-Option-arrows are ours only while Terminal is in front; a global hot key
+    // swallows its chord, and every other app should keep it.
+    func syncSwapKeys() {
+        let wanted = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Terminal"
+        guard wanted == swapKeys.isEmpty else { return }
+        if wanted {
+            for dir in Direction.allCases {
+                var ref: EventHotKeyRef?
+                RegisterEventHotKey(UInt32(dir.keyCode), UInt32(controlKey | optionKey),
+                                    EventHotKeyID(signature: OSType(0x53544C54), id: UInt32(dir.rawValue)),
+                                    GetApplicationEventTarget(), 0, &ref)
+                if let ref { swapKeys.append(ref) }
+            }
+        } else {
+            swapKeys.forEach { UnregisterEventHotKey($0) }
+            swapKeys = []
+        }
+    }
+
+    func swap(_ dir: Direction) {
+        guard let source = swapScript(dir) else { return }
+        var error: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error { NSLog("Stoplight: swap failed: \(error)") }
+    }
+
+    @objc func swapWindow(_ sender: NSMenuItem) {
+        if let dir = Direction(rawValue: sender.tag) { swap(dir) }
     }
 
     func refresh() {
@@ -439,6 +541,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             row.target = self
             row.tag = layout.rawValue
             row.image = layout.icon
+            arrange.submenu?.addItem(row)
+        }
+        arrange.submenu?.addItem(.separator())
+        for dir in Direction.allCases {
+            let row = NSMenuItem(title: dir.title, action: #selector(swapWindow(_:)), keyEquivalent: dir.menuKey)
+            row.keyEquivalentModifierMask = [.control, .option]
+            row.target = self
+            row.tag = dir.rawValue
             arrange.submenu?.addItem(row)
         }
         menu.addItem(arrange)
@@ -527,6 +637,13 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--arrange" {
     let layout = Layout.allCases.first { "\($0)" == CommandLine.arguments[2] }
     print(layout.flatMap(arrangeScript) ?? "nothing to arrange")
+    exit(0)
+}
+
+// `Stoplight --swap right` prints the script that shortcut would run, without running it.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--swap" {
+    let dir = Direction.allCases.first { "\($0)" == CommandLine.arguments[2] }
+    print(dir.flatMap(swapScript) ?? "nothing to swap with")
     exit(0)
 }
 

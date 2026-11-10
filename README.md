@@ -20,6 +20,13 @@ current Space (minimized ones and other Spaces are left alone) into Columns, Row
 Grid, or Main + Stack (the frontmost window takes the left half). Each screen's windows
 tile on their own screen. `Stoplight --arrange grid` prints the script without running it.
 
+With a Terminal window in front, **Control-Option-arrow** swaps it with the window next
+to it in that direction, so you choose which window sits in which spot. The two trade
+frames, so the pattern stays intact and the next Arrange keeps the order. The shortcut
+exists only while Terminal is frontmost; every other app keeps the chord. From the main
+cell of Main + Stack, up and down reach the top and bottom of the stack. `Stoplight
+--swap right` prints the script without running it.
+
 ## How it works
 
 `hook/stoplight-hook.sh` is wired into `~/.claude/settings.json` as a hook on
