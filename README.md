@@ -55,8 +55,9 @@ passed reads 0%.
 
     scripts/build.sh
 
-Builds, signs with the Apple Development identity (so the "control Terminal"
-permission survives rebuilds), installs `~/Applications/Stoplight.app` and copies the
+Builds, signs with your Apple Development identity (so the "control Terminal"
+permission survives rebuilds; set `STOPLIGHT_SIGN_IDENTITY` to choose one, and with
+none it signs ad hoc), installs `~/Applications/Stoplight.app` and copies the
 hook to `~/.claude/stoplight/`. Then `open ~/Applications/Stoplight.app`.
 
 `Stoplight --snapshot out.png` renders the lights on light and dark menu bars and prints the live menu rows.

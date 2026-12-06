@@ -70,7 +70,7 @@ if [[ ! -e "$file" ]]; then
   [[ -n "$claude" ]] || exit 0
   tty=$(ps -o tty= -p "$claude" | tr -d ' ')
   args=" $(ps -o args= -p "$claude") "
-  # Unattended runs (from a script or a schedule) use print mode with no terminal:
+  # Unattended runs (claude -p from a script or a schedule) use print mode with no terminal:
   # mark them once so later events exit on the first test above.
   if [[ "$tty" == "??" || -z "$tty" || "$args" == *" -p "* || "$args" == *" --print "* ]]; then
     touch "$skip/$sid"

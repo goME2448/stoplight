@@ -28,10 +28,16 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# Signed with the real development identity, not ad hoc: macOS keys the
-# "control Terminal" permission to the signature, and an ad hoc signature
-# changes every build, which would re-ask for permission after each rebuild.
-codesign --force --sign "Apple Development" "$app"
+# Signed with a real development identity when there is one, not ad hoc: macOS
+# keys the "control Terminal" permission to the signature, and an ad hoc
+# signature changes every build, which would re-ask for permission after each
+# rebuild. STOPLIGHT_SIGN_IDENTITY picks one when the keychain holds several.
+identity="${STOPLIGHT_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ { print $2; exit }')}"
+if [[ -z "$identity" ]]; then
+  echo "no Apple Development identity found: signing ad hoc (macOS will re-ask for Terminal control after each rebuild)"
+  identity=-
+fi
+codesign --force --sign "$identity" "$app"
 
 mkdir -p ~/Applications
 pkill -x Stoplight || true
