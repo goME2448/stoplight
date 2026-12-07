@@ -1,69 +1,82 @@
 # Stoplight
 
-A menu bar light for every Claude Code session running in Terminal, so you can work
-in another window and see at a glance which session wants you back.
+A macOS menu bar app with one light for every Claude Code session running in Terminal. Work in another window and see at a glance which session wants you back.
 
-- **Green**: your turn (finished, just opened, or you pressed Esc)
-- **Yellow**: stuck on you mid-run (a question, a plan to review, a permission prompt)
-- **Dim gray**: working, leave it alone
+<img src="docs/menubar.png" width="220" alt="Stoplight in light and dark menu bars: four session lights with plan usage beside them, and a second row with no sessions and usage in orange and red">
+
+## The lights
+
+- **Green**: your turn. The session finished, just opened, or you pressed Esc.
+- **Yellow**: stuck on you mid-run: a question, a plan to review, a permission prompt.
+- **Gray**: working. Leave it alone.
 
 A session given a color with `/color` shows that color instead of green.
 
-Beside the lights sit the plan's usage limits, `5h 19%   7d 7%`: orange from 50%,
-red from 80%. The menu lists when each one resets.
+Beside the lights sit the plan's usage limits, `5h 19%   7d 7%`, orange from 50% and red from 80%. The menu lists when each one resets.
 
-Click the lights for the list (each session by its Claude Code name, or a `/rename` name if you gave it one); click a session to jump to its Terminal tab.
-Unattended `claude -p` runs (from a script or a schedule) never show up.
+Click the lights for the list of sessions, each under its Claude Code name (or its `/rename` name), and click one to jump to its Terminal tab. Unattended `claude -p` runs, from a script or a schedule, never show up.
 
-**Arrange Terminal Windows** in the menu tiles every Terminal window showing on the
-current Space (minimized ones and other Spaces are left alone) into Columns, Rows, a
-Grid, or Main + Stack (the frontmost window takes the left half). Each screen's windows
-tile on their own screen. `Stoplight --arrange grid` prints the script without running it.
+## Arranging Terminal windows
 
-The pattern you pick is remembered (checked in the menu), and with **Keep Arranged** on
-(the default) the remaining windows refit to it whenever a Terminal window is minimized,
-restored, closed or opened. Switching Spaces never tiles the windows found there. A
-refit of Main + Stack keeps the main window where it is. Windows you drag by hand stay
-put until the next such change.
+The same menu tiles the Terminal windows on the current Space into **Columns**, **Rows**, a **Grid**, or **Main + Stack** (the frontmost window takes the left half). Each screen's windows tile on their own screen, and minimized windows and other Spaces are left alone.
 
-With a Terminal window in front, **Control-Option-arrow** swaps it with the window next
-to it in that direction, so you choose which window sits in which spot. The two trade
-frames, so the pattern stays intact and the next Arrange keeps the order. The shortcut
-exists only while Terminal is frontmost; every other app keeps the chord. From the main
-cell of Main + Stack, up and down reach the top and bottom of the stack. `Stoplight
---swap right` prints the script without running it.
+- **Keep Arranged** (on by default) refits the remaining windows to the chosen pattern whenever a Terminal window is minimized, restored, closed or opened. Switching Spaces never tiles the windows found there, and windows dragged by hand stay put until the next such change.
+- **Control-Option-arrow** swaps the frontmost Terminal window with its neighbor in that direction. The two trade frames, so the pattern holds. The shortcut exists only while Terminal is in front; every other app keeps the chord.
 
 ## How it works
 
-`hook/stoplight-hook.sh` is wired into `~/.claude/settings.json` as a hook on
-SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion, ExitPlanMode),
-PermissionRequest, PostToolUse(Failure), Notification, Stop and SessionEnd. It writes
-one JSON file per session to `~/.claude/stoplight/sessions/`. The app polls that
-folder once a second, drops sessions whose process has died, and reads the end of
-each busy session's transcript to catch Esc, which fires no hook.
+**Session state comes from Claude Code hooks.** `hook/stoplight-hook.sh` runs on nine session events (start, prompt, tool use, permission requests, questions, notifications, stop, end) and writes one small JSON file per session to `~/.claude/stoplight/sessions/`. Some hook output is fed back into Claude's context, so the hook never prints anything and always exits 0: it can't disturb a session even when it fails. It finds the session's Terminal tab through the process's tty, and it skips print-mode runs, which have no terminal.
 
-`hook/stoplight-statusline.sh` is Claude Code's `statusLine` command. Its input is the
-only place Claude Code hands out the 5-hour and 7-day usage, so it saves that block to
-`~/.claude/stoplight/usage.json`, then prints the terminal's status line:
-`Opus 5.5 · high   thornlabs · main*   ctx 9%   $0.65` (`*` = uncommitted changes, ctx
-orange from 50% and red from 80%, cost at API prices, which the Max plan does not bill).
-Any other status line would have to keep writing usage.json, or the menu bar numbers
-freeze. They refresh only while some session is open; a window whose reset time has
-passed reads 0%.
+**The app polls that folder once a second.** It drops sessions whose process has died. Pressing Esc fires no hook, so for busy sessions it also reads the end of the transcript to catch the interrupt.
 
-## Build
+**Usage comes from the status line.** The 5-hour and 7-day limits reach only one place: the input Claude Code hands to its `statusLine` command. `hook/stoplight-statusline.sh` saves that block for the app, then prints the terminal's status line:
 
-    scripts/build.sh
+```
+Opus 5.5 · high   myproject · main*   ctx 9%   $0.65
+```
 
-Builds, signs with your Apple Development identity (so the "control Terminal"
-permission survives rebuilds; set `STOPLIGHT_SIGN_IDENTITY` to choose one, and with
-none it signs ad hoc), installs `~/Applications/Stoplight.app` and copies the
-hook to `~/.claude/stoplight/`. Then `open ~/Applications/Stoplight.app`.
+That's the model and effort, the folder and branch (`*` means uncommitted changes), context used, and the session's cost at API prices. Folder and branch names are stripped of control characters before printing, so a crafted name can't slip terminal escape codes into the status line. The numbers refresh only while some session is open.
 
-`Stoplight --snapshot out.png` renders the lights on light and dark menu bars and prints the live menu rows.
+## Install
+
+Needs macOS 14 or later, the Swift 6 toolchain (Xcode 16 or its Command Line Tools), `jq`, and Terminal.app. The tab jump and window arranging use Terminal's AppleScript, so other terminals aren't supported.
+
+1. Build and install:
+
+   ```
+   scripts/build.sh
+   ```
+
+   This installs `~/Applications/Stoplight.app` and copies both scripts to `~/.claude/stoplight/`. It signs with your Apple Development identity when you have one, so macOS remembers the "control Terminal" permission across rebuilds. Set `STOPLIGHT_SIGN_IDENTITY` to choose one. Without one it signs ad hoc, and macOS asks again after each rebuild.
+
+2. Wire the hooks and status line into `~/.claude/settings.json`, merging with any hooks you already have:
+
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "PreToolUse": [{ "matcher": "AskUserQuestion|ExitPlanMode", "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "PostToolUse": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "Notification": [{ "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input", "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "Stop": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }],
+       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "$HOME/.claude/stoplight/stoplight-hook.sh" }] }]
+     },
+     "statusLine": { "type": "command", "command": "~/.claude/stoplight/stoplight-statusline.sh" }
+   }
+   ```
+
+   This replaces any status line you already have. To keep your own, have it also write the `rate_limits` block of its input to `~/.claude/stoplight/usage.json`; otherwise the usage numbers freeze.
+
+3. `open ~/Applications/Stoplight.app` and allow it to control Terminal when macOS asks. **Open at Login** is in its menu.
+
+## Development
+
+- `Stoplight --snapshot out.png` draws the lights on light and dark menu bars (the image above) and prints the live menu rows, so changes can be checked without screen-recording permission.
+- `Stoplight --arrange grid` and `Stoplight --swap right` print the AppleScript a pattern or swap would run, without running it.
 
 ## Uninstall
 
-Delete the `hooks` and `statusLine` blocks from `~/.claude/settings.json` (the pre-install copy is
-`~/.claude/settings.json.pre-stoplight`), quit the app, then remove
-`~/Applications/Stoplight.app` and `~/.claude/stoplight/`.
+Remove the Stoplight entries from `hooks` and `statusLine` in `~/.claude/settings.json`, quit the app, then delete `~/Applications/Stoplight.app` and `~/.claude/stoplight/`.
