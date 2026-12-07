@@ -80,3 +80,7 @@ Needs macOS 14 or later, the Swift 6 toolchain (Xcode 16 or its Command Line Too
 ## Uninstall
 
 Remove the Stoplight entries from `hooks` and `statusLine` in `~/.claude/settings.json`, quit the app, then delete `~/Applications/Stoplight.app` and `~/.claude/stoplight/`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
