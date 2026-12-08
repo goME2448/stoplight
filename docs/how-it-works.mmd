@@ -1,0 +1,24 @@
+%% Source of docs/how-it-works-light.svg and -dark.svg (the README shows those, not this:
+%% GitHub draws pan and zoom controls over a live diagram). Re-render with mermaid-cli:
+%%   npx @mermaid-js/mermaid-cli -i how-it-works.mmd -o how-it-works-light.svg -b transparent -c light.json
+%% with light.json {"theme":"default","flowchart":{"htmlLabels":false}}, and the same with "dark" for -dark.svg.
+flowchart LR
+  subgraph T ["Terminal.app"]
+    CC["Claude Code<br/>one session per tab"]
+  end
+  HOOK["stoplight-hook.sh<br/>runs on 9 hook events"]
+  SL["stoplight-statusline.sh<br/>the status line command"]
+  subgraph F ["~/.claude/stoplight/"]
+    S["sessions/*.json<br/>state, tty, pid"]
+    U["usage.json<br/>5-hour and 7-day limits"]
+  end
+  TR["session transcripts"]
+  APP["Stoplight.app<br/>menu bar"]
+
+  CC -->|"hook event"| HOOK --> S
+  CC -->|"status line input"| SL --> U
+  CC -->|"writes"| TR
+  S -->|"polled every second"| APP
+  U --> APP
+  TR -.->|"Esc, title, /color"| APP
+  APP -->|"AppleScript: jump to a tab, tile windows"| T

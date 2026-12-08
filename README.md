@@ -25,28 +25,10 @@ The same menu tiles the Terminal windows on the current Space into **Columns**, 
 
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph T ["Terminal.app"]
-    CC["Claude Code<br/>one session per tab"]
-  end
-  HOOK["stoplight-hook.sh<br/>runs on 9 hook events"]
-  SL["stoplight-statusline.sh<br/>the status line command"]
-  subgraph F ["~/.claude/stoplight/"]
-    S["sessions/*.json<br/>state, tty, pid"]
-    U["usage.json<br/>5-hour and 7-day limits"]
-  end
-  TR["session transcripts"]
-  APP["Stoplight.app<br/>menu bar"]
-
-  CC -->|"hook event"| HOOK --> S
-  CC -->|"status line input"| SL --> U
-  CC -->|"writes"| TR
-  S -->|"polled every second"| APP
-  U --> APP
-  TR -.->|"Esc, title, /color"| APP
-  APP -->|"AppleScript: jump to a tab, tile windows"| T
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg">
+  <img src="docs/how-it-works-light.svg" alt="Diagram: how it works">
+</picture>
 
 **Session state comes from Claude Code hooks.** `hook/stoplight-hook.sh` runs on nine session events (start, prompt, tool use, permission requests, questions, notifications, stop, end) and writes one small JSON file per session to `~/.claude/stoplight/sessions/`. Some hook output is fed back into Claude's context, so the hook never prints anything and always exits 0: it can't disturb a session even when it fails. It finds the session's Terminal tab through the process's tty, and it skips print-mode runs, which have no terminal.
 
