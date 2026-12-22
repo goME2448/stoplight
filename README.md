@@ -20,7 +20,7 @@ Click the lights for the list of sessions, each under its Claude Code name (or i
 
 The same menu tiles the Terminal windows on the current Space into **Columns**, **Rows**, a **Grid**, or **Main + Stack** (the frontmost window takes the left half). Each screen's windows tile on their own screen, and minimized windows and other Spaces are left alone.
 
-- **Keep Arranged** (on by default) refits the remaining windows to the chosen pattern whenever a Terminal window is minimized, restored, closed or opened. Switching Spaces never tiles the windows found there, and windows dragged by hand stay put until the next such change.
+- **Keep Arranged** (on by default) refits the remaining windows to the chosen pattern whenever a Terminal window is minimized, restored, closed or opened. Switching Spaces never tiles the windows found there, and windows dragged by hand stay put until the next such change. A window that grows to fill a screen it shares goes back to its slot: macOS can re-fill a window it once filled whenever the Dock changes size. To enlarge one on purpose, turn this off first.
 - **Control-Option-arrow** swaps the frontmost Terminal window with its neighbor in that direction. The two trade frames, so the pattern holds. The shortcut exists only while Terminal is in front; every other app keeps the chord.
 
 ## How it works
