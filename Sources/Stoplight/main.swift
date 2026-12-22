@@ -557,8 +557,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Puts a window back in its slot when it grows to fill a screen it shares. macOS
     // remembers a window that was once filled (a title bar double-click does it) and can
     // fill it again whenever the Dock changes size, long after it was tiled elsewhere.
-    // The slot is restored rather than the pattern refitted, because a filled window has
-    // the main window's top-left corner and the refit's sort could swap the two.
+    // Its slot decides which cell is its own, because a filled window has the main
+    // window's top-left corner and sorting by that could swap the two.
     // A window a few points off its cell is nudged back onto it, whatever moved it; one
     // dragged further than that was meant to be.
     func holdSlots() {
@@ -585,8 +585,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             // A window alone on its screen is meant to fill it.
             let shared = frames.contains { $0.key != id && lastFrames[$0.key] == $0.value && screen.contains(CGPoint(x: $0.value.midX, y: $0.value.midY)) }
-            guard shared, let slot = slots[id] else { continue }
-            moves.append((id, slot))
+            // Back to its cell in the pattern as it is now, not to the slot itself: minimizing
+            // a window resizes the Dock, so a fill often lands just as the cells change.
+            guard shared, slots[id] != nil, let cell = cells.first(where: { $0.id == id })?.frame else { continue }
+            moves.append((id, cell))
         }
         guard keepArranged, layout != nil, let source = moveScript(moves) else { return }
         var error: NSDictionary?
