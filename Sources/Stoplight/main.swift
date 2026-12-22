@@ -382,16 +382,31 @@ func fills(_ frame: CGRect, _ screen: CGRect) -> Bool {
     frame.width > screen.width - 24 && frame.height > screen.height - 24
 }
 
-// The AppleScript that tiles every visible Terminal window, each screen's windows on
+// The largest distance between matching edges of two frames.
+func drift(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    max(abs(a.minX - b.minX), abs(a.minY - b.minY), abs(a.maxX - b.maxX), abs(a.maxY - b.maxY))
+}
+
+// `try` because the window server also lists the odd Terminal window that its
+// dictionary does not (a sheet, a window closed since we looked).
+func moveScript(_ moves: [(id: Int, frame: CGRect)]) -> String? {
+    guard !moves.isEmpty else { return nil }
+    let lines = moves.map { m in
+        "try\nset bounds of window id \(m.id) to {\(Int(m.frame.minX)), \(Int(m.frame.minY)), \(Int(m.frame.maxX)), \(Int(m.frame.maxY))}\nend try"
+    }
+    return "tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell"
+}
+
+// The cell a pattern gives every visible Terminal window, each screen's windows on
 // their own screen. Windows keep their rough spatial order so switching patterns does
 // not shuffle them; Main + Stack gives the big cell to the frontmost. A refit passes
 // `keepMain`, which leaves the main cell with the window already in it (the leftmost):
 // minimizing changes which window is frontmost, and that must not reshuffle the rest.
 // A window filling its screen is ordered by its slot in `slots`: its own corner is the
 // main window's, and would win it the main cell.
-func arrangeScript(_ layout: Layout, keepMain: Bool = false, slots: [Int: CGRect] = [:]) -> String? {
+func arrangement(_ layout: Layout, keepMain: Bool = false, slots: [Int: CGRect] = [:]) -> [(id: Int, frame: CGRect)] {
     let screens = usableScreens()
-    guard !screens.isEmpty else { return nil }
+    guard !screens.isEmpty else { return [] }
     var groups = [[(id: Int, frame: CGRect)]](repeating: [], count: screens.count)
     for var w in terminalWindows() {
         let center = CGPoint(x: w.frame.midX, y: w.frame.midY)
@@ -399,7 +414,7 @@ func arrangeScript(_ layout: Layout, keepMain: Bool = false, slots: [Int: CGRect
         if fills(w.frame, screens[i]), let slot = slots[w.id] { w.frame = slot }
         groups[i].append(w)
     }
-    var lines: [String] = []
+    var moves: [(id: Int, frame: CGRect)] = []
     for (screen, var wins) in zip(screens, groups) where !wins.isEmpty {
         let byColumn: ((id: Int, frame: CGRect), (id: Int, frame: CGRect)) -> Bool = {
             ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY)
@@ -418,13 +433,14 @@ func arrangeScript(_ layout: Layout, keepMain: Bool = false, slots: [Int: CGRect
         for (w, c) in zip(wins, layout.cells(wins.count)) {
             let l = Int(screen.minX + c.minX * screen.width), t = Int(screen.minY + c.minY * screen.height)
             let r = Int(screen.minX + c.maxX * screen.width), b = Int(screen.minY + c.maxY * screen.height)
-            // `try` because the window server also lists the odd Terminal window that
-            // its dictionary does not (a sheet, a window closed since we looked).
-            lines.append("try\nset bounds of window id \(w.id) to {\(l), \(t), \(r), \(b)}\nend try")
+            moves.append((w.id, CGRect(x: l, y: t, width: r - l, height: b - t)))
         }
     }
-    guard !lines.isEmpty else { return nil }
-    return "tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell"
+    return moves
+}
+
+func arrangeScript(_ layout: Layout, keepMain: Bool = false, slots: [Int: CGRect] = [:]) -> String? {
+    moveScript(arrangement(layout, keepMain: keepMain, slots: slots))
 }
 
 // Which neighbor the frontmost Terminal window trades places with.
@@ -534,13 +550,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Each window's last settled frame that did not fill its screen, and every frame as
     // of the previous tick.
     var slots: [Int: CGRect] = [:], lastFrames: [Int: CGRect] = [:]
+    // Frames a nudge was already tried on, so a window that cannot sit exactly on its
+    // cell is not nudged forever.
+    var nudged: [Int: CGRect] = [:]
 
     // Puts a window back in its slot when it grows to fill a screen it shares. macOS
     // remembers a window that was once filled (a title bar double-click does it) and can
     // fill it again whenever the Dock changes size, long after it was tiled elsewhere.
     // The slot is restored rather than the pattern refitted, because a filled window has
     // the main window's top-left corner and the refit's sort could swap the two.
-    func restoreFilledWindows() {
+    // A window a few points off its cell is nudged back onto it, whatever moved it; one
+    // dragged further than that was meant to be.
+    func holdSlots() {
         let wins = terminalWindows()
         let frames = Dictionary(wins.map { ($0.id, $0.frame) }, uniquingKeysWith: { a, _ in a })
         defer { lastFrames = frames }
@@ -548,19 +569,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // of one; `known` still holds minimized windows and the ones on other Spaces.
         slots = slots.filter { known.contains($0.key) }
         let screens = usableScreens()
-        var lines: [String] = []
+        let cells = layout.map { arrangement($0, keepMain: true, slots: slots) } ?? []
+        var moves: [(id: Int, frame: CGRect)] = []
         // Only settled frames count: the fill is animated.
         for (id, frame) in frames where lastFrames[id] == frame {
             guard let screen = screens.first(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) else { continue }
-            guard fills(frame, screen) else { slots[id] = frame; continue }
+            guard fills(frame, screen) else {
+                slots[id] = frame
+                if let cell = cells.first(where: { $0.id == id })?.frame, nudged[id] != frame,
+                   (2.5...24).contains(drift(frame, cell)) {
+                    nudged[id] = frame
+                    moves.append((id, cell))
+                }
+                continue
+            }
             // A window alone on its screen is meant to fill it.
             let shared = frames.contains { $0.key != id && lastFrames[$0.key] == $0.value && screen.contains(CGPoint(x: $0.value.midX, y: $0.value.midY)) }
-            guard shared, let s = slots[id] else { continue }
-            lines.append("try\nset bounds of window id \(id) to {\(Int(s.minX)), \(Int(s.minY)), \(Int(s.maxX)), \(Int(s.maxY))}\nend try")
+            guard shared, let slot = slots[id] else { continue }
+            moves.append((id, slot))
         }
-        guard !lines.isEmpty, keepArranged, layout != nil else { return }
+        guard keepArranged, layout != nil, let source = moveScript(moves) else { return }
         var error: NSDictionary?
-        NSAppleScript(source: "tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell")?.executeAndReturnError(&error)
+        NSAppleScript(source: source)?.executeAndReturnError(&error)
         if let error { NSLog("Stoplight: restore failed: \(error)") }
     }
 
@@ -570,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         minimized = minimizedTerminalWindows()
         let watcher = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
             self?.watchWindows()
-            self?.restoreFilledWindows()
+            self?.holdSlots()
         }
         RunLoop.main.add(watcher, forMode: .common)
 
